@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DCA Retirement Calculator - โปรแกรมคำนวณการลงทุนเพื่อการเกษียณ</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React & ReactDOM CDN -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Babel JS CDN -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- Chart.js CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- FontAwesome CDN for Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Prompt Font -->
+    <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Prompt', sans-serif;
+            background-color: #0f172a;
+            color: #f8fafc;
+        }
+        /* Custom Scrollbar for Schedule Table */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #1e293b;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #334155;
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #475569;
+        }
+    </style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useMemo } = React;
+
+        // --- Custom Component: NumberInput with Comma Formatting ---
+        function NumberInput({ value, onChange, className, placeholder }) {
+            const formatWithCommas = (val) => {
+                if (val === '' || val === null || val === undefined) return '';
+                const parts = val.toString().split('.');
+                parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+                return parts.join('.');
+            };
+
+            const [inputValue, setInputValue] = useState(formatWithCommas(value));
+
+            useEffect(() => {
+                setInputValue(formatWithCommas(value));
+            }, [value]);
+
+            const handleChange = (e) => {
+                const rawValue = e.target.value.replace(/,/g, '');
+                if (rawValue === '' || /^\d*\.?\d*$/.test(rawValue)) {
+                    setInputValue(e.target.value);
+                    const num = parseFloat(rawValue);
+                    onChange(isNaN(num) ? 0 : num);
+                }
+            };
+
+            const handleBlur = () => {
+                setInputValue(formatWithCommas(value));
+            };
+
+            return (
+                <input
+                    type="text"
+                    inputMode="numeric"
+                    value={inputValue}
+                    onChange={handleChange}
+                    onBlur={handleBlur}
+                    className={className}
+                    placeholder={placeholder}
+                />
+            );
+        }
+
+        function App() {
+            // --- State Parameters ---
+            const [currency, setCurrency] = useState('THB'); // THB or USD
+            const [targetGoal, setTargetGoal] = useState(30000000); // Default Goal
+            const [currentAge, setCurrentAge] = useState(45);
+            const [retireAge, setRetireAge] = useState(60);
+            const [lifeExpectancy, setLifeExpectancy] = useState(85);
+            const [initialCapital, setInitialCapital] = useState(100000);
+            const [monthlyDCA, setMonthlyDCA] = useState(15000);
+            const [annualReturn, setAnnualReturn] = useState(8.0);
+            const [inflationRate, setInflationRate] = useState(2.5);
+            const [postRetireExpense, setPostRetireExpense] = useState(40000);
+            const [activeTab, setActiveTab] = useState('chart'); // 'chart' | 'table' | 'drawdown'
+
+            // Handle Currency Change & update default goal if user hasn't modified heavily
+            const handleCurrencyChange = (newCurr) => {
+                if (newCurr !== currency) {
+                    setCurrency(newCurr);
+                    if (newCurr === 'USD' && targetGoal === 30000000) {
+                        setTargetGoal(3000000);
+                    } else if (newCurr === 'THB' && targetGoal === 3000000) {
+                        setTargetGoal(30000000);
+                    }
+                }
+            };
+
+            // --- Calculation Engine ---
+            const calculationResults = useMemo(() => {
+                const yearsToInvest = Math.max(1, retireAge - currentAge);
+                const totalMonths = yearsToInvest * 12;
+                const rMonthly = Math.pow(1 + annualReturn / 100, 1 / 12) - 1;
+                const iMonthly = Math.pow(1 + inflationRate / 100, 1 / 12) - 1;
+
+                let currentBalance = Number(initialCapital);
+                let totalPrincipal = Number(initialCapital);
+                const timelineData = [];
+
+                // Year 0
+                timelineData.push({
+                    year: 0,
+                    age: Number(currentAge),
+                    principal: Math.round(totalPrincipal),
+                    balance: Math.round(currentBalance),
+                    realValue: Math.round(currentBalance),
+                    totalInterest: 0
+                });
+
+                for (let m = 1; m <= totalMonths; m++) {
+                    currentBalance = currentBalance * (1 + rMonthly) + Number(monthlyDCA);
+                    totalPrincipal += Number(monthlyDCA);
+
+                    if (m % 12 === 0) {
+                        const currentYear = m / 12;
+                        const yearsPassed = currentYear;
+                        const inflationDiscount = Math.pow(1 + inflationRate / 100, yearsPassed);
+                        const realValue = currentBalance / inflationDiscount;
+
+                        timelineData.push({
+                            year: currentYear,
+                            age: Number(currentAge) + currentYear,
+                            principal: Math.round(totalPrincipal),
+                            balance: Math.round(currentBalance),
+                            realValue: Math.round(realValue),
+                            totalInterest: Math.round(currentBalance - totalPrincipal)
+                        });
+                    }
+                }
+
+                const finalBalance = currentBalance;
+                const totalInterestEarned = finalBalance - totalPrincipal;
+                const realPurchasingPower = finalBalance / Math.pow(1 + inflationRate / 100, yearsToInvest);
+
+                // --- Post-Retirement Simulation (Drawdown) ---
+                const retirementYears = Math.max(1, lifeExpectancy - retireAge);
+                const postRetireReturn = Math.max(2, annualReturn * 0.6); // Conservative return in retirement
+                const rPostMonthly = Math.pow(1 + postRetireReturn / 100, 1 / 12) - 1;
+
+                // Inflated monthly expense at retirement start
+                let inflatedMonthlyExpense = Number(postRetireExpense) * Math.pow(1 + inflationRate / 100, yearsToInvest);
+                
+                let runBalance = finalBalance;
+                let ageMoneyRunsOut = null;
+                const drawdownData = [];
+
+                drawdownData.push({
+                    age: Number(retireAge),
+                    balance: Math.round(runBalance),
+                    monthlyExpense: Math.round(inflatedMonthlyExpense)
+                });
+
+                for (let y = 1; y <= retirementYears * 12; y++) {
+                    // Earn interest first, then withdraw
+                    runBalance = runBalance * (1 + rPostMonthly) - inflatedMonthlyExpense;
+                    
+                    // Monthly expense increases with inflation
+                    inflatedMonthlyExpense = inflatedMonthlyExpense * (1 + iMonthly);
+
+                    if (y % 12 === 0) {
+                        const ageNow = Number(retireAge) + y / 12;
+                        drawdownData.push({
+                            age: ageNow,
+                            balance: Math.round(Math.max(0, runBalance)),
+                            monthlyExpense: Math.round(inflatedMonthlyExpense)
+                        });
+
+                        if (runBalance <= 0 && ageMoneyRunsOut === null) {
+                            ageMoneyRunsOut = ageNow;
+                        }
+                    }
+                }
+
+                return {
+                    yearsToInvest,
+                    finalBalance,
+                    totalPrincipal,
+                    totalInterestEarned,
+                    realPurchasingPower,
+                    timelineData,
+                    drawdownData,
+                    ageMoneyRunsOut,
+                    postRetireReturn,
+                    inflatedMonthlyExpenseStart: postRetireExpense * Math.pow(1 + inflationRate / 100, yearsToInvest)
+                };
+            }, [currentAge, retireAge, lifeExpectancy, initialCapital, monthlyDCA, annualReturn, inflationRate, postRetireExpense]);
+
+            // Chart Refs
+            const accumulationChartRef = useRef(null);
+            const accumulationChartInstance = useRef(null);
+            const drawdownChartRef = useRef(null);
+            const drawdownChartInstance = useRef(null);
+
+            // Render Accumulation Chart
+            useEffect(() => {
+                if (activeTab !== 'chart' || !accumulationChartRef.current) return;
+                const ctx = accumulationChartRef.current.getContext('2d');
+
+                if (accumulationChartInstance.current) {
+                    accumulationChartInstance.current.destroy();
+                }
+
+                const labels = calculationResults.timelineData.map(d => `อายุ ${d.age}`);
+                const balances = calculationResults.timelineData.map(d => d.balance);
+                const principals = calculationResults.timelineData.map(d => d.principal);
+                const realValues = calculationResults.timelineData.map(d => d.realValue);
+
+                accumulationChartInstance.current = new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels,
+                        datasets: [
+                            {
+                                label: 'มูลค่าพอร์ตสะสม (รวมดอกเบี้ยทบต้น)',
+                                data: balances,
+                                borderColor: '#10b981',
+                                backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                                fill: true,
+                                tension: 0.3,
+                                borderWidth: 3
+                            },
+                            {
+                                label: 'มูลค่าปรับตามเงินเฟ้อ (Real Value)',
+                                data: realValues,
+                                borderColor: '#3b82f6',
+                                borderDash: [5, 5],
+                                fill: false,
+                                tension: 0.3,
+                                borderWidth: 2
+                            },
+                            {
+                                label: 'เงินต้นสะสม (Principal)',
+                                data: principals,
+                                borderColor: '#64748b',
+                                backgroundColor: 'rgba(100, 116, 139, 0.2)',
+                                fill: true,
+                                tension: 0.1,
+                                borderWidth: 2
+                            }
+                        ]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: {
+                                labels: { color: '#94a3b8', font: { family: 'Prompt' } }
+                            },
+                            tooltip: {
+                                callbacks: {
+                                    label: function(context) {
+                                        let label = context.dataset.label || '';
+                                        if (label) label += ': ';
+                                        if (context.parsed.y !== null) {
+                                            label += new Intl.NumberFormat('th-TH').format(context.parsed.y) + ' ' + currency;
+                                        }
+                                        return label;
+                                    }
+                                }
+                            }
+                        },
+                        scales: {
+                            x: {
+                                ticks: { color: '#94a3b8', font: { family: 'Prompt' } },
+                                grid: { color: '#334155' }
+                            },
+                            y: {
+                                ticks: {
+                                    color: '#94a3b8',
+                                    font: { family: 'Prompt' },
+                                    callback: (value) => value >= 1000000 ? (value / 1000000).toFixed(1) + 'M' : value >= 1000 ? (value / 1000).toFixed(0) + 'k' : value
+                                },
+                                grid: { color: '#334155' }
+                            }
+                        }
+                    }
+                });
+
+                return () => {
+                    if (accumulationChartInstance.current) {
+                        accumulationChartInstance.current.destroy();
+                        accumulationChartInstance.current = null;
+                    }
+                };
+            }, [calculationResults, activeTab, currency]);
+
+            // Render Drawdown Chart
+            useEffect(() => {
+                if (activeTab !== 'drawdown' || !drawdownChartRef.current) return;
+                const ctx = drawdownChartRef.current.getContext('2d');
+
+                if (drawdownChartInstance.current) {
+                    drawdownChartInstance.current.destroy();
+                }
+
+                const labels = calculationResults.drawdownData.map(d => `อายุ ${d.age}`);
+                const balances = calculationResults.drawdownData.map(d => d.balance);
+
+                drawdownChartInstance.current = new Chart(ctx, {
+                    type: 'bar',
+                    data: {
+                        labels,
+                        datasets: [
+                            {
+                                label: 'เงินคงเหลือในพอร์ตหลังเกษียณ',
+                                data: balances,
+                                backgroundColor: balances.map(b => b > 0 ? 'rgba(59, 130, 246, 0.7)' : 'rgba(239, 68, 68, 0.7)'),
+                                borderColor: balances.map(b => b > 0 ? '#3b82f6' : '#ef4444'),
+                                borderWidth: 1
+                            }
+                        ]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { labels: { color: '#94a3b8', font: { family: 'Prompt' } } }
+                        },
+                        scales: {
+                            x: { ticks: { color: '#94a3b8', font: { family: 'Prompt' } }, grid: { color: '#334155' } },
+                            y: {
+                                ticks: {
+                                    color: '#94a3b8',
+                                    font: { family: 'Prompt' },
+                                    callback: (val) => val >= 1000000 ? (val / 1000000).toFixed(1) + 'M' : val
+                                },
+                                grid: { color: '#334155' }
+                            }
+                        }
+                    }
+                });
+
+                return () => {
+                    if (drawdownChartInstance.current) {
+                        drawdownChartInstance.current.destroy();
+                        drawdownChartInstance.current = null;
+                    }
+                };
+            }, [calculationResults, activeTab]);
+
+            // Helper formatters
+            const fmt = (val) => new Intl.NumberFormat('th-TH').format(Math.round(val));
+            const sym = currency === 'THB' ? '฿' : '$';
+
+            // Calculations for Goal progress
+            const goalPercent = targetGoal > 0 ? Math.min(100, (calculationResults.finalBalance / targetGoal) * 100).toFixed(1) : 0;
+
+            return (
+                <div className="max-w-7xl mx-auto px-4 py-8">
+                    {/* Header */}
+                    <header className="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 gap-4 border-b border-slate-800 pb-6">
+                        <div>
+                            <div className="flex items-center gap-3 mb-1">
+                                <span className="bg-emerald-500/20 text-emerald-400 p-2.5 rounded-xl border border-emerald-500/30">
+                                    <i className="fa-solid fa-chart-line text-2xl"></i>
+                                </span>
+                                <div>
+                                    <h1 className="text-2xl md:text-3xl font-bold bg-gradient-to-r from-emerald-400 to-cyan-400 bg-clip-text text-transparent">
+                                        DCA Retirement Calculator
+                                    </h1>
+                                    <p className="text-slate-400 text-sm">วางแผนการลงทุนสม่ำเสมอเพื่อสร้างอิสรภาพทางการเงินวัยเกษียณ</p>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Currency & Controls */}
+                        <div className="flex items-center gap-3 bg-slate-800/80 p-1.5 rounded-xl border border-slate-700">
+                            <span className="text-xs text-slate-400 px-2 font-medium">สกุลเงิน:</span>
+                            <button
+                                onClick={() => handleCurrencyChange('THB')}
+                                className={`px-4 py-1.5 rounded-lg text-sm font-semibold transition ${currency === 'THB' ? 'bg-emerald-500 text-slate-950 shadow-lg' : 'text-slate-400 hover:text-white'}`}
+                            >
+                                THB (บาท)
+                            </button>
+                            <button
+                                onClick={() => handleCurrencyChange('USD')}
+                                className={`px-4 py-1.5 rounded-lg text-sm font-semibold transition ${currency === 'USD' ? 'bg-emerald-500 text-slate-950 shadow-lg' : 'text-slate-400 hover:text-white'}`}
+                            >
+                                USD ($)
+                            </button>
+                        </div>
+                    </header>
+
+                    {/* Main Grid Layout */}
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+                        
+                        {/* Left Panel: Form Inputs (4 Cols) */}
+                        <div className="lg:col-span-4 space-y-6">
+                            <div className="bg-slate-800/50 backdrop-blur-md p-6 rounded-2xl border border-slate-700/60 shadow-xl space-y-5">
+                                <h2 className="text-lg font-bold text-emerald-400 flex items-center gap-2">
+                                    <i className="fa-solid fa-sliders text-emerald-400"></i> กำหนดเป้าหมาย & ตัวแปรการลงทุน
+                                </h2>
+
+                                {/* Goal Customization Input */}
+                                <div className="bg-emerald-500/10 p-3.5 rounded-xl border border-emerald-500/20">
+                                    <label className="block text-xs font-semibold text-emerald-400 mb-1">
+                                        🎯 เป้าหมายพอร์ตเกษียณที่ต้องการ ({sym})
+                                    </label>
+                                    <div className="relative">
+                                        <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 text-sm">{sym}</span>
+                                        <NumberInput
+                                            value={targetGoal}
+                                            onChange={(val) => setTargetGoal(val)}
+                                            className="w-full bg-slate-900/90 border border-emerald-500/50 rounded-lg pl-8 pr-4 py-2 text-sm font-bold text-emerald-300 focus:outline-none focus:border-emerald-400 transition"
+                                        />
+                                    </div>
+                                </div>
+
+                                {/* Age Settings */}
+                                <div className="space-y-4 pt-1">
+                                    <div>
+                                        <div className="flex justify-between text-sm mb-1">
+                                            <span className="text-slate-300">อายุปัจจุบัน</span>
+                                            <span className="font-semibold text-emerald-400">{currentAge} ปี</span>
+                                        </div>
+                                        <input
+                                            type="range" min="18" max="75" value={currentAge}
+                                            onChange={(e) => setCurrentAge(Number(e.target.value))}
+                                            className="w-full accent-emerald-500 bg-slate-700 h-2 rounded-lg cursor-pointer"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <div className="flex justify-between text-sm mb-1">
+                                            <span className="text-slate-300">อายุที่ต้องการเกษียณ</span>
+                                            <span className="font-semibold text-emerald-400">{retireAge} ปี</span>
+                                        </div>
+                                        <input
+                                            type="range" min={currentAge + 1} max="85" value={retireAge}
+                                            onChange={(e) => setRetireAge(Number(e.target.value))}
+                                            className="w-full accent-emerald-500 bg-slate-700 h-2 rounded-lg cursor-pointer"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <div className="flex justify-between text-sm mb-1">
+                                            <span className="text-slate-300">คาดการณ์อายุขัย (อยู่ถึงอายุ)</span>
+                                            <span className="font-semibold text-cyan-400">{lifeExpectancy} ปี</span>
+                                        </div>
+                                        <input
+                                            type="range" min={retireAge + 1} max="100" value={lifeExpectancy}
+                                            onChange={(e) => setLifeExpectancy(Number(e.target.value))}
+                                            className="w-full accent-cyan-500 bg-slate-700 h-2 rounded-lg cursor-pointer"
+                                        />
+                                    </div>
+                                </div>
+
+                                <hr className="border-slate-700/60" />
+
+                                {/* Financial Inputs */}
+                                <div className="space-y-4">
+                                    <div>
+                                        <label className="block text-xs font-medium text-slate-400 mb-1">
+                                            เงินก้อนเริ่มต้นที่มี ({sym})
+                                        </label>
+                                        <div className="relative">
+                                            <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 text-sm">{sym}</span>
+                                            <NumberInput
+                                                value={initialCapital}
+                                                onChange={(val) => setInitialCapital(val)}
+                                                className="w-full bg-slate-900/90 border border-slate-700 rounded-xl pl-8 pr-4 py-2.5 text-sm font-semibold text-white focus:outline-none focus:border-emerald-500 transition"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-medium text-slate-400 mb-1">
+                                            เงิน DCA ออมเพิ่มต่อเดือน ({sym}/เดือน)
+                                        </label>
+                                        <div className="relative">
+                                            <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 text-sm">{sym}</span>
+                                            <NumberInput
+                                                value={monthlyDCA}
+                                                onChange={(val) => setMonthlyDCA(val)}
+                                                className="w-full bg-slate-900/90 border border-slate-700 rounded-xl pl-8 pr-4 py-2.5 text-sm font-semibold text-white focus:outline-none focus:border-emerald-500 transition"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <div>
+                                            <label className="block text-xs font-medium text-slate-400 mb-1">
+                                                ผลตอบแทน (%/ปี)
+                                            </label>
+                                            <input
+                                                type="number" step="0.5" value={annualReturn}
+                                                onChange={(e) => setAnnualReturn(Number(e.target.value))}
+                                                className="w-full bg-slate-900/90 border border-slate-700 rounded-xl px-3 py-2.5 text-sm font-semibold text-emerald-400 focus:outline-none focus:border-emerald-500 transition"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs font-medium text-slate-400 mb-1">
+                                                เงินเฟ้อ (%/ปี)
+                                            </label>
+                                            <input
+                                                type="number" step="0.1" value={inflationRate}
+                                                onChange={(e) => setInflationRate(Number(e.target.value))}
+                                                className="w-full bg-slate-900/90 border border-slate-700 rounded-xl px-3 py-2.5 text-sm font-semibold text-amber-400 focus:outline-none focus:border-emerald-500 transition"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-medium text-slate-400 mb-1">
+                                            ค่าใช้จ่ายที่ต้องการหลังเกษียณ (มูลค่าปัจจุบัน {sym}/เดือน)
+                                        </label>
+                                        <div className="relative">
+                                            <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 text-sm">{sym}</span>
+                                            <NumberInput
+                                                value={postRetireExpense}
+                                                onChange={(val) => setPostRetireExpense(val)}
+                                                className="w-full bg-slate-900/90 border border-slate-700 rounded-xl pl-8 pr-4 py-2.5 text-sm font-semibold text-white focus:outline-none focus:border-emerald-500 transition"
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Target Progress Box */}
+                            <div className="bg-gradient-to-br from-slate-800 to-slate-900 p-6 rounded-2xl border border-slate-700/80 shadow-lg">
+                                <div className="flex justify-between items-center mb-2">
+                                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                                        ความคืบหน้าเป้าหมาย ({sym}{fmt(targetGoal)})
+                                    </span>
+                                    <span className="text-sm font-bold text-emerald-400">{goalPercent}%</span>
+                                </div>
+                                <div className="w-full bg-slate-700 h-3 rounded-full overflow-hidden mb-3">
+                                    <div
+                                        className="bg-gradient-to-r from-emerald-500 to-cyan-400 h-full transition-all duration-500"
+                                        style={{ width: `${Math.min(100, goalPercent)}%` }}
+                                    ></div>
+                                </div>
+                                <p className="text-xs text-slate-400">
+                                    ระยะเวลาสะสมลงทุนรวม <span className="text-white font-semibold">{calculationResults.yearsToInvest} ปี</span> ({calculationResults.yearsToInvest * 12} งวด)
+                                </p>
+                            </div>
+                        </div>
+
+                        {/* Right Panel: Results & Visualizations (8 Cols) */}
+                        <div className="lg:col-span-8 space-y-6">
+
+                            {/* Top KPI Cards */}
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                                <div className="bg-slate-800/60 p-5 rounded-2xl border border-emerald-500/30 shadow-lg relative overflow-hidden">
+                                    <div className="absolute top-0 right-0 p-4 text-emerald-500/10 text-5xl">
+                                        <i className="fa-solid fa-piggy-bank"></i>
+                                    </div>
+                                    <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1">
+                                        เงินสะสม ณ วันเกษียณ (อายุ {retireAge})
+                                    </span>
+                                    <div className="text-2xl sm:text-3xl font-extrabold text-emerald-400">
+                                        {sym}{fmt(calculationResults.finalBalance)}
+                                    </div>
+                                    <div className="text-xs text-slate-400 mt-2">
+                                        มูลค่าจริงปรับเงินเฟ้อ: <span className="text-slate-200 font-semibold">{sym}{fmt(calculationResults.realPurchasingPower)}</span>
+                                    </div>
+                                </div>
+
+                                <div className="bg-slate-800/60 p-5 rounded-2xl border border-slate-700 shadow-lg">
+                                    <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1">
+                                        เงินต้นรวมที่ควักกระเป๋า
+                                    </span>
+                                    <div className="text-xl sm:text-2xl font-bold text-slate-200">
+                                        {sym}{fmt(calculationResults.totalPrincipal)}
+                                    </div>
+                                    <div className="text-xs text-slate-400 mt-2">
+                                        คิดเป็น <span className="text-slate-300 font-medium">{((calculationResults.totalPrincipal / calculationResults.finalBalance) * 100).toFixed(1)}%</span> ของพอร์ต
+                                    </div>
+                                </div>
+
+                                <div className="bg-slate-800/60 p-5 rounded-2xl border border-cyan-500/30 shadow-lg">
+                                    <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1">
+                                        กำไร / ดอกเบี้ยทบต้นสร้างให้
+                                    </span>
+                                    <div className="text-xl sm:text-2xl font-bold text-cyan-400">
+                                        +{sym}{fmt(calculationResults.totalInterestEarned)}
+                                    </div>
+                                    <div className="text-xs text-cyan-300/80 mt-2">
+                                        เติบโต <span className="font-bold">+{((calculationResults.totalInterestEarned / calculationResults.totalPrincipal) * 100).toFixed(0)}%</span> จากเงินต้น
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Tabs Header */}
+                            <div className="bg-slate-800/40 p-1.5 rounded-2xl border border-slate-700/60 flex gap-2">
+                                <button
+                                    onClick={() => setActiveTab('chart')}
+                                    className={`flex-1 py-2.5 text-sm font-semibold rounded-xl transition flex items-center justify-center gap-2 ${activeTab === 'chart' ? 'bg-slate-700 text-emerald-400 shadow-md' : 'text-slate-400 hover:text-white'}`}
+                                >
+                                    <i className="fa-solid fa-chart-line"></i> กราฟเติบโตพอร์ต (Accumulation)
+                                </button>
+                                <button
+                                    onClick={() => setActiveTab('drawdown')}
+                                    className={`flex-1 py-2.5 text-sm font-semibold rounded-xl transition flex items-center justify-center gap-2 ${activeTab === 'drawdown' ? 'bg-slate-700 text-cyan-400 shadow-md' : 'text-slate-400 hover:text-white'}`}
+                                >
+                                    <i className="fa-solid fa-hourglass-half"></i> จำลองใช้เงินหลังเกษียณ
+                                </button>
+                                <button
+                                    onClick={() => setActiveTab('table')}
+                                    className={`flex-1 py-2.5 text-sm font-semibold rounded-xl transition flex items-center justify-center gap-2 ${activeTab === 'table' ? 'bg-slate-700 text-purple-400 shadow-md' : 'text-slate-400 hover:text-white'}`}
+                                >
+                                    <i className="fa-solid fa-table-list"></i> ตารางรายปี (Yearly Schedule)
+                                </button>
+                            </div>
+
+                            {/* Tab 1: Chart View */}
+                            {activeTab === 'chart' && (
+                                <div className="bg-slate-800/50 p-6 rounded-2xl border border-slate-700/60 shadow-xl space-y-4">
+                                    <div className="flex justify-between items-center">
+                                        <h3 className="text-md font-bold text-slate-200">
+                                            วิถีการเติบโตของเงินทุน (พอร์ตเกษียณสะสม)
+                                        </h3>
+                                        <span className="text-xs text-slate-400 bg-slate-900 px-3 py-1 rounded-full border border-slate-700">
+                                            ผลตอบแทน {annualReturn}% ต่อปี
+                                        </span>
+                                    </div>
+                                    <div className="h-80 relative">
+                                        <canvas ref={accumulationChartRef}></canvas>
+                                    </div>
+                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 text-xs text-slate-400">
+                                        <div className="flex items-center gap-2">
+                                            <span className="w-3 h-3 rounded-full bg-emerald-500"></span>
+                                            <span>เส้นสีเขียว: มูลค่าพอร์ตจริงที่รวมดอกเบี้ยทบต้น</span>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            <span className="w-3 h-3 rounded-full bg-blue-500"></span>
+                                            <span>เส้นประฟ้า: มูลค่าปรับตามเงินเฟ้อ {inflationRate}%</span>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            <span className="w-3 h-3 rounded-full bg-slate-500"></span>
+                                            <span>แถบเทา: เงินต้นรวมที่คุณจ่ายเข้าพอร์ต</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Tab 2: Drawdown View */}
+                            {activeTab === 'drawdown' && (
+                                <div className="bg-slate-800/50 p-6 rounded-2xl border border-slate-700/60 shadow-xl space-y-4">
+                                    <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-2">
+                                        <div>
+                                            <h3 className="text-md font-bold text-slate-200">
+                                                วิเคราะห์ความยั่งยืนของพอร์ตหลังเกษียณ (อายุ {retireAge} - {lifeExpectancy} ปี)
+                                            </h3>
+                                            <p className="text-xs text-slate-400">
+                                                เงินใช้จ่ายเริ่มแรกหลังเกษียณ: <span className="text-emerald-400 font-semibold">{sym}{fmt(calculationResults.inflatedMonthlyExpenseStart)}/เดือน</span> (ปรับตามเงินเฟ้อแล้ว)
+                                            </p>
+                                        </div>
+                                        {calculationResults.ageMoneyRunsOut ? (
+                                            <div className="bg-red-500/20 text-red-400 border border-red-500/30 px-3 py-1.5 rounded-xl text-xs font-bold self-start">
+                                                ⚠️ เงินหมดตอนอายุ {calculationResults.ageMoneyRunsOut} ปี
+                                            </div>
+                                        ) : (
+                                            <div className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-3 py-1.5 rounded-xl text-xs font-bold self-start">
+                                                ✅ มีเงินใช้เพียงพอจนถึงอายุ {lifeExpectancy}+ ปี
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    <div className="h-80 relative">
+                                        <canvas ref={drawdownChartRef}></canvas>
+                                    </div>
+
+                                    <div className="p-4 bg-slate-900/80 rounded-xl border border-slate-700/80 text-xs space-y-2 text-slate-300">
+                                        <div className="font-bold text-cyan-400 flex items-center gap-2">
+                                            <i className="fa-solid fa-circle-info"></i> สมมติฐานช่วงหลังเกษียณ:
+                                        </div>
+                                        <p>
+                                            • ปรับพอร์ตหลังเกษียณให้ปลอดภัยขึ้น โดยคาดหวังผลตอบแทนลดลงเหลือประมาณ <span className="text-amber-400 font-semibold">{calculationResults.postRetireReturn.toFixed(1)}%/ปี</span><br/>
+                                            • เงินถอนใช้จ่ายต่อเดือนจะปรับขึ้นตามอัตราเงินเฟ้อ <span className="text-amber-400 font-semibold">{inflationRate}%</span> ทุกปี
+                                        </p>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Tab 3: Detailed Table */}
+                            {activeTab === 'table' && (
+                                <div className="bg-slate-800/50 p-6 rounded-2xl border border-slate-700/60 shadow-xl space-y-4">
+                                    <h3 className="text-md font-bold text-slate-200">
+                                        ตารางสรุปการสะสมมูลค่ารายปี (Yearly Breakdown)
+                                    </h3>
+                                    <div className="overflow-x-auto max-h-96 rounded-xl border border-slate-700">
+                                        <table className="w-full text-left text-xs text-slate-300">
+                                            <thead className="bg-slate-900 text-slate-400 uppercase font-semibold sticky top-0 border-b border-slate-700">
+                                                <tr>
+                                                    <th className="p-3">สิ้นปีที่</th>
+                                                    <th className="p-3">อายุ</th>
+                                                    <th className="p-3">เงินต้นสะสม</th>
+                                                    <th className="p-3">ดอกเบี้ยสะสม</th>
+                                                    <th className="p-3">มูลค่าพอร์ตรวม</th>
+                                                    <th className="p-3">มูลค่าจริง (เงินเฟ้อ)</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-700/50">
+                                                {calculationResults.timelineData.map((row) => (
+                                                    <tr key={row.year} className="hover:bg-slate-700/30 transition">
+                                                        <td className="p-3 font-medium text-slate-400">{row.year}</td>
+                                                        <td className="p-3 font-semibold text-emerald-400">{row.age} ปี</td>
+                                                        <td className="p-3">{sym}{fmt(row.principal)}</td>
+                                                        <td className="p-3 text-cyan-400">+{sym}{fmt(row.totalInterest)}</td>
+                                                        <td className="p-3 font-bold text-emerald-300">{sym}{fmt(row.balance)}</td>
+                                                        <td className="p-3 text-slate-400">{sym}{fmt(row.realValue)}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            )}
+
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    </script>
+</body>
+</html>
