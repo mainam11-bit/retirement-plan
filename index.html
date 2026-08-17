@@ -91,15 +91,26 @@
             // --- State Parameters ---
             const [currency, setCurrency] = useState('THB'); // THB or USD
             const [targetGoal, setTargetGoal] = useState(30000000); // Default Goal
-            const [currentAge, setCurrentAge] = useState(45);
+            const [currentAge, setCurrentAge] = useState(0); // Allowed from age 0
             const [retireAge, setRetireAge] = useState(60);
             const [lifeExpectancy, setLifeExpectancy] = useState(85);
             const [initialCapital, setInitialCapital] = useState(100000);
-            const [monthlyDCA, setMonthlyDCA] = useState(15000);
+            
+            // DCA Mode: Fixed vs Dynamic Tiers
+            const [isDynamicDCA, setIsDynamicDCA] = useState(true);
+            const [monthlyDCA, setMonthlyDCA] = useState(15000); // Flat mode default
+            
+            // Dynamic Tiers State
+            const [dcaTiers, setDcaTiers] = useState([
+                { id: 1, startAge: 0, endAge: 22, amount: 3000 },
+                { id: 2, startAge: 23, endAge: 40, amount: 15000 },
+                { id: 3, startAge: 41, endAge: 60, amount: 35000 }
+            ]);
+
             const [annualReturn, setAnnualReturn] = useState(8.0);
             const [inflationRate, setInflationRate] = useState(2.5);
             const [postRetireExpense, setPostRetireExpense] = useState(40000);
-            const [activeTab, setActiveTab] = useState('chart'); // 'chart' | 'table' | 'drawdown'
+            const [activeTab, setActiveTab] = useState('chart'); // 'chart' | 'table' | 'drawdown' | 'drawdownTable'
 
             // Handle Currency Change & update default goal if user hasn't modified heavily
             const handleCurrencyChange = (newCurr) => {
@@ -113,9 +124,26 @@
                 }
             };
 
+            // Manage Dynamic DCA Tiers
+            const handleAddTier = () => {
+                const lastTier = dcaTiers[dcaTiers.length - 1];
+                const start = lastTier ? lastTier.endAge : currentAge;
+                const end = Math.min(retireAge, start + 10);
+                const nextId = dcaTiers.length > 0 ? Math.max(...dcaTiers.map(t => t.id)) + 1 : 1;
+                setDcaTiers([...dcaTiers, { id: nextId, startAge: start, endAge: end, amount: 20000 }]);
+            };
+
+            const handleRemoveTier = (id) => {
+                setDcaTiers(dcaTiers.filter(t => t.id !== id));
+            };
+
+            const handleUpdateTier = (id, field, val) => {
+                setDcaTiers(dcaTiers.map(t => t.id === id ? { ...t, [field]: val } : t));
+            };
+
             // --- Calculation Engine ---
             const calculationResults = useMemo(() => {
-                const yearsToInvest = Math.max(1, retireAge - currentAge);
+                const yearsToInvest = Math.max(0, retireAge - currentAge);
                 const totalMonths = yearsToInvest * 12;
                 const rMonthly = Math.pow(1 + annualReturn / 100, 1 / 12) - 1;
                 const iMonthly = Math.pow(1 + inflationRate / 100, 1 / 12) - 1;
@@ -124,6 +152,15 @@
                 let totalPrincipal = Number(initialCapital);
                 const timelineData = [];
 
+                // Helper to resolve DCA amount for a given age
+                const getMonthlyDCAForAge = (ageNow) => {
+                    if (!isDynamicDCA || dcaTiers.length === 0) {
+                        return Number(monthlyDCA);
+                    }
+                    const matched = dcaTiers.find(t => ageNow >= t.startAge && ageNow < t.endAge);
+                    return matched ? Number(matched.amount) : 0;
+                };
+
                 // Year 0
                 timelineData.push({
                     year: 0,
@@ -131,12 +168,16 @@
                     principal: Math.round(totalPrincipal),
                     balance: Math.round(currentBalance),
                     realValue: Math.round(currentBalance),
-                    totalInterest: 0
+                    totalInterest: 0,
+                    monthlyDCA: getMonthlyDCAForAge(Number(currentAge))
                 });
 
                 for (let m = 1; m <= totalMonths; m++) {
-                    currentBalance = currentBalance * (1 + rMonthly) + Number(monthlyDCA);
-                    totalPrincipal += Number(monthlyDCA);
+                    const currentAgeNow = Number(currentAge) + (m - 1) / 12;
+                    const activeMonthlyDCA = getMonthlyDCAForAge(currentAgeNow);
+
+                    currentBalance = currentBalance * (1 + rMonthly) + activeMonthlyDCA;
+                    totalPrincipal += activeMonthlyDCA;
 
                     if (m % 12 === 0) {
                         const currentYear = m / 12;
@@ -150,7 +191,8 @@
                             principal: Math.round(totalPrincipal),
                             balance: Math.round(currentBalance),
                             realValue: Math.round(realValue),
-                            totalInterest: Math.round(currentBalance - totalPrincipal)
+                            totalInterest: Math.round(currentBalance - totalPrincipal),
+                            monthlyDCA: activeMonthlyDCA
                         });
                     }
                 }
@@ -159,42 +201,59 @@
                 const totalInterestEarned = finalBalance - totalPrincipal;
                 const realPurchasingPower = finalBalance / Math.pow(1 + inflationRate / 100, yearsToInvest);
 
-                // --- Post-Retirement Simulation (Drawdown) ---
-                const retirementYears = Math.max(1, lifeExpectancy - retireAge);
+                // --- Post-Retirement Simulation (Drawdown Detailed) ---
+                const retirementYears = Math.max(0, lifeExpectancy - retireAge);
                 const postRetireReturn = Math.max(2, annualReturn * 0.6); // Conservative return in retirement
                 const rPostMonthly = Math.pow(1 + postRetireReturn / 100, 1 / 12) - 1;
 
-                // Inflated monthly expense at retirement start
-                let inflatedMonthlyExpense = Number(postRetireExpense) * Math.pow(1 + inflationRate / 100, yearsToInvest);
-                
+                let currentMonthlyExp = Number(postRetireExpense) * Math.pow(1 + inflationRate / 100, yearsToInvest);
                 let runBalance = finalBalance;
                 let ageMoneyRunsOut = null;
                 const drawdownData = [];
 
+                let cumulativeWithdrawal = 0;
+                let yearWithdrawalSum = 0;
+
+                // Year 0 of Retirement
                 drawdownData.push({
+                    year: 0,
                     age: Number(retireAge),
-                    balance: Math.round(runBalance),
-                    monthlyExpense: Math.round(inflatedMonthlyExpense)
+                    monthlyExpense: Math.round(currentMonthlyExp),
+                    annualExpense: Math.round(currentMonthlyExp * 12),
+                    withdrawnThisYear: 0,
+                    cumulativeWithdrawn: 0,
+                    balance: Math.round(runBalance)
                 });
 
-                for (let y = 1; y <= retirementYears * 12; y++) {
-                    // Earn interest first, then withdraw
-                    runBalance = runBalance * (1 + rPostMonthly) - inflatedMonthlyExpense;
-                    
-                    // Monthly expense increases with inflation
-                    inflatedMonthlyExpense = inflatedMonthlyExpense * (1 + iMonthly);
+                for (let m = 1; m <= retirementYears * 12; m++) {
+                    yearWithdrawalSum += currentMonthlyExp;
+                    cumulativeWithdrawal += currentMonthlyExp;
 
-                    if (y % 12 === 0) {
-                        const ageNow = Number(retireAge) + y / 12;
+                    // Earn monthly interest first, then withdraw
+                    runBalance = runBalance * (1 + rPostMonthly) - currentMonthlyExp;
+
+                    if (runBalance <= 0 && ageMoneyRunsOut === null) {
+                        ageMoneyRunsOut = Number(retireAge) + Math.ceil(m / 12);
+                    }
+
+                    // Monthly expense increases with inflation
+                    currentMonthlyExp = currentMonthlyExp * (1 + iMonthly);
+
+                    if (m % 12 === 0) {
+                        const yearNum = m / 12;
+                        const ageNow = Number(retireAge) + yearNum;
+
                         drawdownData.push({
+                            year: yearNum,
                             age: ageNow,
-                            balance: Math.round(Math.max(0, runBalance)),
-                            monthlyExpense: Math.round(inflatedMonthlyExpense)
+                            monthlyExpense: Math.round(currentMonthlyExp),
+                            annualExpense: Math.round(yearWithdrawalSum),
+                            withdrawnThisYear: Math.round(yearWithdrawalSum),
+                            cumulativeWithdrawn: Math.round(cumulativeWithdrawal),
+                            balance: Math.round(Math.max(0, runBalance))
                         });
 
-                        if (runBalance <= 0 && ageMoneyRunsOut === null) {
-                            ageMoneyRunsOut = ageNow;
-                        }
+                        yearWithdrawalSum = 0;
                     }
                 }
 
@@ -210,7 +269,7 @@
                     postRetireReturn,
                     inflatedMonthlyExpenseStart: postRetireExpense * Math.pow(1 + inflationRate / 100, yearsToInvest)
                 };
-            }, [currentAge, retireAge, lifeExpectancy, initialCapital, monthlyDCA, annualReturn, inflationRate, postRetireExpense]);
+            }, [currentAge, retireAge, lifeExpectancy, initialCapital, isDynamicDCA, monthlyDCA, dcaTiers, annualReturn, inflationRate, postRetireExpense]);
 
             // Chart Refs
             const accumulationChartRef = useRef(null);
@@ -441,7 +500,7 @@
                                             <span className="font-semibold text-emerald-400">{currentAge} ปี</span>
                                         </div>
                                         <input
-                                            type="range" min="18" max="75" value={currentAge}
+                                            type="range" min="0" max="75" value={currentAge}
                                             onChange={(e) => setCurrentAge(Number(e.target.value))}
                                             className="w-full accent-emerald-500 bg-slate-700 h-2 rounded-lg cursor-pointer"
                                         />
@@ -474,7 +533,7 @@
 
                                 <hr className="border-slate-700/60" />
 
-                                {/* Financial Inputs */}
+                                {/* Capital & DCA Mode Selection */}
                                 <div className="space-y-4">
                                     <div>
                                         <label className="block text-xs font-medium text-slate-400 mb-1">
@@ -490,18 +549,101 @@
                                         </div>
                                     </div>
 
-                                    <div>
-                                        <label className="block text-xs font-medium text-slate-400 mb-1">
-                                            เงิน DCA ออมเพิ่มต่อเดือน ({sym}/เดือน)
-                                        </label>
-                                        <div className="relative">
-                                            <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 text-sm">{sym}</span>
-                                            <NumberInput
-                                                value={monthlyDCA}
-                                                onChange={(val) => setMonthlyDCA(val)}
-                                                className="w-full bg-slate-900/90 border border-slate-700 rounded-xl pl-8 pr-4 py-2.5 text-sm font-semibold text-white focus:outline-none focus:border-emerald-500 transition"
-                                            />
+                                    {/* DCA Mode Selector Switch */}
+                                    <div className="pt-2">
+                                        <div className="flex justify-between items-center mb-2">
+                                            <label className="text-xs font-semibold text-slate-300">
+                                                รูปแบบการใส่เงิน DCA
+                                            </label>
+                                            <div className="flex items-center gap-2 bg-slate-900/80 p-1 rounded-lg border border-slate-700">
+                                                <button
+                                                    onClick={() => setIsDynamicDCA(false)}
+                                                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition ${!isDynamicDCA ? 'bg-slate-700 text-emerald-400 font-bold' : 'text-slate-400'}`}
+                                                >
+                                                    คงที่
+                                                </button>
+                                                <button
+                                                    onClick={() => setIsDynamicDCA(true)}
+                                                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition ${isDynamicDCA ? 'bg-emerald-500/20 text-emerald-400 font-bold border border-emerald-500/40' : 'text-slate-400'}`}
+                                                >
+                                                    ตามช่วงอายุ⚡
+                                                </button>
+                                            </div>
                                         </div>
+
+                                        {/* Flat Mode */}
+                                        {!isDynamicDCA && (
+                                            <div>
+                                                <label className="block text-xs font-medium text-slate-400 mb-1">
+                                                    เงิน DCA ออมเพิ่มต่อเดือน ({sym}/เดือน)
+                                                </label>
+                                                <div className="relative">
+                                                    <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 text-sm">{sym}</span>
+                                                    <NumberInput
+                                                        value={monthlyDCA}
+                                                        onChange={(val) => setMonthlyDCA(val)}
+                                                        className="w-full bg-slate-900/90 border border-slate-700 rounded-xl pl-8 pr-4 py-2.5 text-sm font-semibold text-white focus:outline-none focus:border-emerald-500 transition"
+                                                    />
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {/* Dynamic Tiered Mode */}
+                                        {isDynamicDCA && (
+                                            <div className="space-y-3 bg-slate-900/60 p-3.5 rounded-xl border border-slate-700/80">
+                                                <div className="flex justify-between items-center">
+                                                    <span className="text-xs font-semibold text-emerald-400">
+                                                        ช่วงอายุ & เงิน DCA ต่อเดือน
+                                                    </span>
+                                                    <button
+                                                        onClick={handleAddTier}
+                                                        className="text-xs text-cyan-400 hover:text-cyan-300 font-semibold flex items-center gap-1 bg-cyan-950/50 px-2 py-1 rounded-md border border-cyan-500/30"
+                                                    >
+                                                        <i className="fa-solid fa-plus text-[10px]"></i> เพิ่มช่วง
+                                                    </button>
+                                                </div>
+
+                                                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                                                    {dcaTiers.map((tier) => (
+                                                        <div key={tier.id} className="bg-slate-800/80 p-2.5 rounded-lg border border-slate-700 space-y-2">
+                                                            <div className="flex items-center justify-between gap-1 text-xs">
+                                                                <span className="text-slate-400">อายุ</span>
+                                                                <input
+                                                                    type="number" value={tier.startAge}
+                                                                    onChange={(e) => handleUpdateTier(tier.id, 'startAge', Number(e.target.value))}
+                                                                    className="w-12 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-center text-white"
+                                                                />
+                                                                <span className="text-slate-500">ถึง</span>
+                                                                <input
+                                                                    type="number" value={tier.endAge}
+                                                                    onChange={(e) => handleUpdateTier(tier.id, 'endAge', Number(e.target.value))}
+                                                                    className="w-12 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-center text-white"
+                                                                />
+                                                                <span className="text-slate-400">ปี</span>
+
+                                                                {dcaTiers.length > 1 && (
+                                                                    <button
+                                                                        onClick={() => handleRemoveTier(tier.id)}
+                                                                        className="text-slate-500 hover:text-red-400 ml-auto px-1"
+                                                                    >
+                                                                        <i className="fa-solid fa-trash-can"></i>
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                            <div className="relative">
+                                                                <span className="absolute inset-y-0 left-0 pl-2.5 flex items-center text-slate-400 text-xs">{sym}</span>
+                                                                <NumberInput
+                                                                    value={tier.amount}
+                                                                    onChange={(val) => handleUpdateTier(tier.id, 'amount', val)}
+                                                                    className="w-full bg-slate-900/90 border border-slate-700 rounded-md pl-6 pr-2 py-1 text-xs font-semibold text-emerald-400 focus:outline-none focus:border-emerald-500"
+                                                                    placeholder="จำนวนเงิน/เดือน"
+                                                                />
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
                                     </div>
 
                                     <div className="grid grid-cols-2 gap-3">
@@ -591,7 +733,7 @@
                                         {sym}{fmt(calculationResults.totalPrincipal)}
                                     </div>
                                     <div className="text-xs text-slate-400 mt-2">
-                                        คิดเป็น <span className="text-slate-300 font-medium">{((calculationResults.totalPrincipal / calculationResults.finalBalance) * 100).toFixed(1)}%</span> ของพอร์ต
+                                        คิดเป็น <span className="text-slate-300 font-medium">{calculationResults.finalBalance > 0 ? ((calculationResults.totalPrincipal / calculationResults.finalBalance) * 100).toFixed(1) : 0}%</span> ของพอร์ต
                                     </div>
                                 </div>
 
@@ -603,30 +745,36 @@
                                         +{sym}{fmt(calculationResults.totalInterestEarned)}
                                     </div>
                                     <div className="text-xs text-cyan-300/80 mt-2">
-                                        เติบโต <span className="font-bold">+{((calculationResults.totalInterestEarned / calculationResults.totalPrincipal) * 100).toFixed(0)}%</span> จากเงินต้น
+                                        เติบโต <span className="font-bold">+{calculationResults.totalPrincipal > 0 ? ((calculationResults.totalInterestEarned / calculationResults.totalPrincipal) * 100).toFixed(0) : 0}%</span> จากเงินต้น
                                     </div>
                                 </div>
                             </div>
 
                             {/* Tabs Header */}
-                            <div className="bg-slate-800/40 p-1.5 rounded-2xl border border-slate-700/60 flex gap-2">
+                            <div className="bg-slate-800/40 p-1.5 rounded-2xl border border-slate-700/60 grid grid-cols-2 md:grid-cols-4 gap-2">
                                 <button
                                     onClick={() => setActiveTab('chart')}
-                                    className={`flex-1 py-2.5 text-sm font-semibold rounded-xl transition flex items-center justify-center gap-2 ${activeTab === 'chart' ? 'bg-slate-700 text-emerald-400 shadow-md' : 'text-slate-400 hover:text-white'}`}
+                                    className={`py-2.5 px-2 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 ${activeTab === 'chart' ? 'bg-slate-700 text-emerald-400 shadow-md' : 'text-slate-400 hover:text-white'}`}
                                 >
-                                    <i className="fa-solid fa-chart-line"></i> กราฟเติบโตพอร์ต (Accumulation)
-                                </button>
-                                <button
-                                    onClick={() => setActiveTab('drawdown')}
-                                    className={`flex-1 py-2.5 text-sm font-semibold rounded-xl transition flex items-center justify-center gap-2 ${activeTab === 'drawdown' ? 'bg-slate-700 text-cyan-400 shadow-md' : 'text-slate-400 hover:text-white'}`}
-                                >
-                                    <i className="fa-solid fa-hourglass-half"></i> จำลองใช้เงินหลังเกษียณ
+                                    <i className="fa-solid fa-chart-line"></i> กราฟสะสมพอร์ต
                                 </button>
                                 <button
                                     onClick={() => setActiveTab('table')}
-                                    className={`flex-1 py-2.5 text-sm font-semibold rounded-xl transition flex items-center justify-center gap-2 ${activeTab === 'table' ? 'bg-slate-700 text-purple-400 shadow-md' : 'text-slate-400 hover:text-white'}`}
+                                    className={`py-2.5 px-2 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 ${activeTab === 'table' ? 'bg-slate-700 text-purple-400 shadow-md' : 'text-slate-400 hover:text-white'}`}
                                 >
-                                    <i className="fa-solid fa-table-list"></i> ตารางรายปี (Yearly Schedule)
+                                    <i className="fa-solid fa-table-list"></i> ตารางสะสมรายปี
+                                </button>
+                                <button
+                                    onClick={() => setActiveTab('drawdown')}
+                                    className={`py-2.5 px-2 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 ${activeTab === 'drawdown' ? 'bg-slate-700 text-cyan-400 shadow-md' : 'text-slate-400 hover:text-white'}`}
+                                >
+                                    <i className="fa-solid fa-hourglass-half"></i> กราฟใช้เงินเกษียณ
+                                </button>
+                                <button
+                                    onClick={() => setActiveTab('drawdownTable')}
+                                    className={`py-2.5 px-2 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 ${activeTab === 'drawdownTable' ? 'bg-slate-700 text-amber-400 shadow-md' : 'text-slate-400 hover:text-white'}`}
+                                >
+                                    <i className="fa-solid fa-money-bill-transfer"></i> ตารางเบิกเงินเกษียณ
                                 </button>
                             </div>
 
@@ -661,50 +809,11 @@
                                 </div>
                             )}
 
-                            {/* Tab 2: Drawdown View */}
-                            {activeTab === 'drawdown' && (
-                                <div className="bg-slate-800/50 p-6 rounded-2xl border border-slate-700/60 shadow-xl space-y-4">
-                                    <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-2">
-                                        <div>
-                                            <h3 className="text-md font-bold text-slate-200">
-                                                วิเคราะห์ความยั่งยืนของพอร์ตหลังเกษียณ (อายุ {retireAge} - {lifeExpectancy} ปี)
-                                            </h3>
-                                            <p className="text-xs text-slate-400">
-                                                เงินใช้จ่ายเริ่มแรกหลังเกษียณ: <span className="text-emerald-400 font-semibold">{sym}{fmt(calculationResults.inflatedMonthlyExpenseStart)}/เดือน</span> (ปรับตามเงินเฟ้อแล้ว)
-                                            </p>
-                                        </div>
-                                        {calculationResults.ageMoneyRunsOut ? (
-                                            <div className="bg-red-500/20 text-red-400 border border-red-500/30 px-3 py-1.5 rounded-xl text-xs font-bold self-start">
-                                                ⚠️ เงินหมดตอนอายุ {calculationResults.ageMoneyRunsOut} ปี
-                                            </div>
-                                        ) : (
-                                            <div className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-3 py-1.5 rounded-xl text-xs font-bold self-start">
-                                                ✅ มีเงินใช้เพียงพอจนถึงอายุ {lifeExpectancy}+ ปี
-                                            </div>
-                                        )}
-                                    </div>
-
-                                    <div className="h-80 relative">
-                                        <canvas ref={drawdownChartRef}></canvas>
-                                    </div>
-
-                                    <div className="p-4 bg-slate-900/80 rounded-xl border border-slate-700/80 text-xs space-y-2 text-slate-300">
-                                        <div className="font-bold text-cyan-400 flex items-center gap-2">
-                                            <i className="fa-solid fa-circle-info"></i> สมมติฐานช่วงหลังเกษียณ:
-                                        </div>
-                                        <p>
-                                            • ปรับพอร์ตหลังเกษียณให้ปลอดภัยขึ้น โดยคาดหวังผลตอบแทนลดลงเหลือประมาณ <span className="text-amber-400 font-semibold">{calculationResults.postRetireReturn.toFixed(1)}%/ปี</span><br/>
-                                            • เงินถอนใช้จ่ายต่อเดือนจะปรับขึ้นตามอัตราเงินเฟ้อ <span className="text-amber-400 font-semibold">{inflationRate}%</span> ทุกปี
-                                        </p>
-                                    </div>
-                                </div>
-                            )}
-
-                            {/* Tab 3: Detailed Table */}
+                            {/* Tab 2: Accumulation Table */}
                             {activeTab === 'table' && (
                                 <div className="bg-slate-800/50 p-6 rounded-2xl border border-slate-700/60 shadow-xl space-y-4">
                                     <h3 className="text-md font-bold text-slate-200">
-                                        ตารางสรุปการสะสมมูลค่ารายปี (Yearly Breakdown)
+                                        ตารางสรุปการสะสมมูลค่ารายปี (Yearly Accumulation Breakdown)
                                     </h3>
                                     <div className="overflow-x-auto max-h-96 rounded-xl border border-slate-700">
                                         <table className="w-full text-left text-xs text-slate-300">
@@ -712,6 +821,7 @@
                                                 <tr>
                                                     <th className="p-3">สิ้นปีที่</th>
                                                     <th className="p-3">อายุ</th>
+                                                    <th className="p-3">DCA / เดือน</th>
                                                     <th className="p-3">เงินต้นสะสม</th>
                                                     <th className="p-3">ดอกเบี้ยสะสม</th>
                                                     <th className="p-3">มูลค่าพอร์ตรวม</th>
@@ -723,10 +833,100 @@
                                                     <tr key={row.year} className="hover:bg-slate-700/30 transition">
                                                         <td className="p-3 font-medium text-slate-400">{row.year}</td>
                                                         <td className="p-3 font-semibold text-emerald-400">{row.age} ปี</td>
+                                                        <td className="p-3 text-emerald-300 font-medium">{sym}{fmt(row.monthlyDCA)}</td>
                                                         <td className="p-3">{sym}{fmt(row.principal)}</td>
                                                         <td className="p-3 text-cyan-400">+{sym}{fmt(row.totalInterest)}</td>
                                                         <td className="p-3 font-bold text-emerald-300">{sym}{fmt(row.balance)}</td>
                                                         <td className="p-3 text-slate-400">{sym}{fmt(row.realValue)}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Tab 3: Drawdown Chart View */}
+                            {activeTab === 'drawdown' && (
+                                <div className="space-y-6">
+                                    <div className="bg-slate-800/50 p-6 rounded-2xl border border-slate-700/60 shadow-xl space-y-4">
+                                        <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-2">
+                                            <div>
+                                                <h3 className="text-md font-bold text-slate-200">
+                                                    วิเคราะห์ความยั่งยืนของพอร์ตหลังเกษียณ (อายุ {retireAge} - {lifeExpectancy} ปี)
+                                                </h3>
+                                                <p className="text-xs text-slate-400">
+                                                    เงินใช้จ่ายเริ่มแรกหลังเกษียณ: <span className="text-emerald-400 font-semibold">{sym}{fmt(calculationResults.inflatedMonthlyExpenseStart)}/เดือน</span> (ปรับตามเงินเฟ้อแล้ว)
+                                                </p>
+                                            </div>
+                                            {calculationResults.ageMoneyRunsOut ? (
+                                                <div className="bg-red-500/20 text-red-400 border border-red-500/30 px-3 py-1.5 rounded-xl text-xs font-bold self-start">
+                                                    ⚠️ เงินหมดตอนอายุ {calculationResults.ageMoneyRunsOut} ปี
+                                                </div>
+                                            ) : (
+                                                <div className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-3 py-1.5 rounded-xl text-xs font-bold self-start">
+                                                    ✅ มีเงินใช้เพียงพอจนถึงอายุ {lifeExpectancy}+ ปี
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        <div className="h-80 relative">
+                                            <canvas ref={drawdownChartRef}></canvas>
+                                        </div>
+
+                                        <div className="p-4 bg-slate-900/80 rounded-xl border border-slate-700/80 text-xs space-y-2 text-slate-300">
+                                            <div className="font-bold text-cyan-400 flex items-center gap-2">
+                                                <i className="fa-solid fa-circle-info"></i> สมมติฐานช่วงหลังเกษียณ:
+                                            </div>
+                                            <p>
+                                                • ปรับพอร์ตหลังเกษียณให้ปลอดภัยขึ้น โดยคาดหวังผลตอบแทนลดลงเหลือประมาณ <span className="text-amber-400 font-semibold">{calculationResults.postRetireReturn.toFixed(1)}%/ปี</span><br/>
+                                                • เงินถอนใช้จ่ายต่อเดือนจะปรับขึ้นตามอัตราเงินเฟ้อ <span className="text-amber-400 font-semibold">{inflationRate}%</span> ทุกปี
+                                            </p>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Tab 4 / Embedded Post-Retirement Withdrawal Schedule Table */}
+                            {(activeTab === 'drawdownTable' || activeTab === 'drawdown') && (
+                                <div className="bg-slate-800/50 p-6 rounded-2xl border border-slate-700/60 shadow-xl space-y-4">
+                                    <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-2">
+                                        <div>
+                                            <h3 className="text-md font-bold text-amber-400 flex items-center gap-2">
+                                                <i className="fa-solid fa-money-bill-transfer"></i> ตารางเบิกเงินใช้จ่ายหลังเกษียณรายปี (Post-Retirement Withdrawal Schedule)
+                                            </h3>
+                                            <p className="text-xs text-slate-400">
+                                                เงินถอนใช้จ่ายปรับขึ้นตามเงินเฟ้อ {inflationRate}% ทุกปี และพอร์ตสร้างผลตอบแทน {calculationResults.postRetireReturn.toFixed(1)}% ต่อปี
+                                            </p>
+                                        </div>
+                                        <div className="text-xs bg-slate-900 px-3 py-1.5 rounded-xl border border-slate-700 text-slate-300 self-start">
+                                            ใช้จ่ายปีแรก: <span className="text-amber-400 font-bold">{sym}{fmt(calculationResults.inflatedMonthlyExpenseStart * 12)}/ปี</span>
+                                        </div>
+                                    </div>
+
+                                    <div className="overflow-x-auto max-h-96 rounded-xl border border-slate-700">
+                                        <table className="w-full text-left text-xs text-slate-300">
+                                            <thead className="bg-slate-900 text-slate-400 uppercase font-semibold sticky top-0 border-b border-slate-700">
+                                                <tr>
+                                                    <th className="p-3">ปีที่เกษียณ</th>
+                                                    <th className="p-3">อายุ</th>
+                                                    <th className="p-3">เงินถอน / เดือน</th>
+                                                    <th className="p-3">เงินถอนรวมในปีนี้</th>
+                                                    <th className="p-3">เงินถอนสะสมรวม</th>
+                                                    <th className="p-3">เงินพอร์ตคงเหลือสิ้นปี</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-700/50">
+                                                {calculationResults.drawdownData.map((row) => (
+                                                    <tr key={row.year} className={`hover:bg-slate-700/30 transition ${row.balance === 0 ? 'bg-red-500/10' : ''}`}>
+                                                        <td className="p-3 font-medium text-slate-400">ปีที่ {row.year}</td>
+                                                        <td className="p-3 font-semibold text-cyan-400">{row.age} ปี</td>
+                                                        <td className="p-3 text-amber-300 font-medium">{sym}{fmt(row.monthlyExpense)}</td>
+                                                        <td className="p-3 text-amber-400 font-bold">{sym}{fmt(row.annualExpense)}</td>
+                                                        <td className="p-3 text-slate-300">{sym}{fmt(row.cumulativeWithdrawn)}</td>
+                                                        <td className={`p-3 font-bold ${row.balance > 0 ? 'text-emerald-300' : 'text-red-400'}`}>
+                                                            {sym}{fmt(row.balance)}
+                                                        </td>
                                                     </tr>
                                                 ))}
                                             </tbody>
@@ -745,3 +945,4 @@
     </script>
 </body>
 </html>
+
